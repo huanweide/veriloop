@@ -7,7 +7,7 @@ import os
 import shutil
 import tempfile
 
-from .engine import PerceptionLayer, run_loop
+from .engine import BrakeCore, PerceptionLayer, run_loop
 
 
 def _make_project(dirty=True):
@@ -40,6 +40,20 @@ def run_selftest():
     assert len(nums) == len(set(nums)), f"duplicate axis numbers: {nums}"
     assert sorted(nums) == list(range(1, len(nums) + 1)), f"axis numbers not 1..N: {nums}"
     print(f"[ok] {len(nums)} axes loaded, numbers unique 1..{len(nums)}")
+
+    # 1b) the two documented brakes are actually implemented (not just claimed)
+    brake = BrakeCore()
+    assert hasattr(brake, "discrimination_test"), "discrimination_test brake missing"
+    g = {"name": "security", "passed": True, "score": 100, "evidence": "checked"}
+    r = {"name": "security", "passed": False, "score": 0, "evidence": "found"}
+    assert brake.discrimination_test(None, [g]) is True, "first sweep all-green must pass"
+    assert brake.discrimination_test([r], [g]) is True, "old-red/new-green must pass"
+    assert brake.discrimination_test([r], [r]) is False, "still-red must fail"
+    no_evidence = [{"name": "security", "passed": True, "score": 100, "evidence": ""}]
+    ok, red = brake.oracle_gate(no_evidence)
+    assert ok is False and any(x.get("missing_evidence") for x in red), \
+        "green claim without evidence must be red (evidence anchor)"
+    print("[ok] discrimination_test + evidence anchor implemented")
 
     # 2) dirty project converges on round 1 with a sandbox-verified fix
     d = _make_project(dirty=True)

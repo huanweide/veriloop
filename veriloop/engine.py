@@ -70,8 +70,13 @@ class BrakeCore:
 
     @staticmethod
     def oracle_gate(results):
-        """Verification Gate: a round passes only if NO axis is red."""
+        """Verification Gate (+ Evidence Anchor): pass only if NO axis is red
+        AND every verdict carries real evidence. A green claim with no evidence
+        is itself red (missing_evidence), so the model cannot self-certify."""
         reds = [r for r in results if not r.get("passed")]
+        for r in results:
+            if r.get("passed") and not r.get("evidence"):
+                reds.append({**r, "missing_evidence": True})
         return (len(reds) == 0, reds)
 
     @staticmethod
@@ -81,6 +86,25 @@ class BrakeCore:
         for r in reds:
             causes.append(f"[{r['name']}] axis {r.get('axis')} — {r.get('evidence', '')}")
         return causes
+
+    @staticmethod
+    def discrimination_test(prev, now):
+        """Discriminating Test (old-red/new-green): a round is deliverable only
+        if no axis that was red in ``prev`` is still red in ``now``.
+
+        ``prev is None`` means this is the first sweep — everything green on the
+        first sweep is a legitimate pass. Otherwise we compare by axis name:
+        any axis that was red before and is still red now fails the gate. This
+        is axis-agnostic by construction (no per-axis special case).
+        """
+        if prev is None:
+            return all(r.get("passed") for r in now)
+        prev_by = {r["name"]: r.get("passed") for r in prev}
+        for r in now:
+            was_red = not prev_by.get(r["name"], True)
+            if was_red and not r.get("passed"):
+                return False
+        return True
 
 
 class ConvergenceProtocol:
@@ -135,6 +159,18 @@ def run_loop(root: str, max_rounds: int = 6) -> dict:
         passed, reds = brake.oracle_gate(results)
         strategy = conv.escape_ladder(rnd)
         if passed:
+            # Discriminating Test (old-red/new-green): "all green" alone is not
+            # enough — the verdict must be confirmed against the previous sweep.
+            # oracle_gate already guarantees no axis is red in `results`; this
+            # gate adds a second check that every axis red in `prev` is green
+            # here. Known limit: an axis removed entirely from `results` is not
+            # detected (axis set is assumed stable), same as codehealth-loop.
+            if not brake.discrimination_test(prev, results):
+                return _deliver(
+                    rnd, health, results,
+                    "DISCRIMINATION FAILED — previously red axis still red, keep fixing",
+                    strategy, brake.root_cause_gate(reds), fixes,
+                )
             return _deliver(rnd, health, results, "ALL GREEN — converged", strategy)
         causes = brake.root_cause_gate(reds)
         # Healer: propose + sandbox-verify fixes; converge on a *verified* fix,
